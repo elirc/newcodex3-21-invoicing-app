@@ -1,0 +1,117 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum InvoiceStatus {
+  DRAFT
+  SENT
+  PAID
+  OVERDUE
+  VOID
+}
+
+enum RecurringCadence {
+  WEEKLY
+  MONTHLY
+  QUARTERLY
+  YEARLY
+}
+
+model User {
+  id        String    @id @default(cuid())
+  email     String    @unique
+  name      String
+  clients   Client[]
+  invoices  Invoice[]
+  createdAt DateTime  @default(now())
+}
+
+model Client {
+  id             String    @id @default(cuid())
+  ownerId        String
+  owner          User      @relation(fields: [ownerId], references: [id])
+  name           String
+  billingEmail   String
+  billingAddress String
+  taxRegion      String
+  invoices       Invoice[]
+  createdAt      DateTime  @default(now())
+  updatedAt      DateTime  @updatedAt
+
+  @@index([ownerId, name])
+}
+
+model TaxRule {
+  id          String   @id @default(cuid())
+  region      String   @unique
+  label       String
+  rateBps     Int
+  active      Boolean  @default(true)
+  createdAt   DateTime @default(now())
+}
+
+model Invoice {
+  id              String           @id @default(cuid())
+  ownerId         String
+  owner           User             @relation(fields: [ownerId], references: [id])
+  clientId        String
+  client          Client           @relation(fields: [clientId], references: [id])
+  number          String           @unique
+  status          InvoiceStatus    @default(DRAFT)
+  currency        String           @default("USD")
+  subtotalCents   Int              @default(0)
+  taxCents        Int              @default(0)
+  totalCents      Int              @default(0)
+  dueDate         DateTime
+  sentAt          DateTime?
+  paidAt          DateTime?
+  paymentToken    String?          @unique
+  lineItems       InvoiceLineItem[]
+  recurringRule   RecurringRule?
+  createdAt       DateTime         @default(now())
+  updatedAt       DateTime         @updatedAt
+
+  @@index([ownerId, status, dueDate])
+  @@index([clientId, createdAt])
+}
+
+model InvoiceLineItem {
+  id              String  @id @default(cuid())
+  invoiceId       String
+  invoice         Invoice @relation(fields: [invoiceId], references: [id], onDelete: Cascade)
+  description     String
+  quantity        Int
+  unitAmountCents Int
+  amountCents     Int
+  taxable         Boolean @default(true)
+}
+
+model RecurringRule {
+  id                String           @id @default(cuid())
+  invoiceId          String           @unique
+  invoice            Invoice          @relation(fields: [invoiceId], references: [id], onDelete: Cascade)
+  cadence            RecurringCadence
+  nextRunAt          DateTime
+  active             Boolean          @default(true)
+  lastGeneratedAt    DateTime?
+  createdAt          DateTime         @default(now())
+}
+
+model EmailDelivery {
+  id          String   @id @default(cuid())
+  invoiceId   String
+  to          String
+  subject     String
+  status      String   @default("PENDING")
+  providerId  String?
+  error       String?
+  createdAt   DateTime @default(now())
+  sentAt      DateTime?
+
+  @@index([invoiceId, createdAt])
+}
