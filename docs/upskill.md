@@ -1,61 +1,78 @@
 # Invoicing App Upskill Lab
 
-This guide turns the invoicing app into a training lab for money handling, status workflows, PDF generation, email delivery, recurring jobs, and full-stack interview answers about billing systems.
+This guide turns the invoicing app into a training lab for money handling, status workflows, PDF generation, email delivery, recurring jobs, and interview answers about billing systems. It is written for a junior engineer working toward mid-level ownership.
 
-## Fast Track
+## Before You Start: This Repo Is Not Runnable On Its Own
 
-**Inferred commands:** from [server/package.json](../server/package.json) and [client/package.json](../client/package.json).
+This repo is a standalone copy of `apps/21-invoicing-app` from the parent monorepo [elirc/newcodex3](https://github.com/elirc/newcodex3). Three things it depends on live only in that parent repo:
 
-| Goal | Command | Status |
-| --- | --- | --- |
-| Install | `npm install` from repo root | Inferred, not run |
-| Run API | `npm run dev -w @learning/invoicing-app-server` | Inferred, not run |
-| Run UI | `npm run dev -w @learning/invoicing-app-client` | Inferred, not run |
-| Seed | `npm run seed -w @learning/invoicing-app-server` | Inferred, not run |
-| Typecheck | `npm run typecheck -w @learning/invoicing-app-server` | Inferred, not run |
+- `@learning/shared` (imported by the routes, services, and `money.ts`) is `packages/shared` in newcodex3. It provides `requireAuth`, `asyncRoute`, `errorHandler`, and the `ConflictError` / `NotFoundError` / `ValidationError` classes.
+- [server/tsconfig.json](../server/tsconfig.json) extends `../../../tsconfig.base.json`, which only resolves inside the monorepo.
+- The `-w` workspace commands need the monorepo root `package.json`.
+
+The server also expects PostgreSQL (`DATABASE_URL`), Redis for BullMQ, and a Resend key. There are no tests and no migrations. Treat it as code to read: every exercise below is checkable by reading, `grep`, or a one-line `node -e`, with nothing installed.
+
+**Inferred commands (not run; only work from the newcodex3 root):** from [server/package.json](../server/package.json) and [client/package.json](../client/package.json).
+
+| Goal | Command |
+| --- | --- |
+| Install all workspaces | `npm install` |
+| Run API (port 4021 by default) | `npm run dev -w @learning/invoicing-app-server` |
+| Run UI | `npm run dev -w @learning/invoicing-app-client` |
+| Seed (needs `DATABASE_URL` and migrations) | `npm run seed -w @learning/invoicing-app-server` |
+| Typecheck | `npm run typecheck -w @learning/invoicing-app-server` |
 
 First files to open:
 
-1. [schema.prisma](../server/prisma/schema.prisma) - clients, invoices, tax rules, recurring rules, email delivery.
-2. [money.ts](../server/src/invoices/money.ts) - integer cents and basis-point tax math.
-3. [status.ts](../server/src/invoices/status.ts) - invoice lifecycle state machine.
-4. [service.ts](../server/src/invoices/service.ts) - invoice creation, transitions, public payment lookup, recurring clone.
-5. [render.ts](../server/src/pdf/render.ts) - server-side PDF rendering.
-6. [email/service.ts](../server/src/email/service.ts) - public payment link email delivery.
-7. [recurring.ts](../server/src/jobs/recurring.ts) - BullMQ recurring and overdue sweeps.
-8. [App.tsx](../client/src/App.tsx) - invoice editing UI.
+1. [schema.prisma](../server/prisma/schema.prisma#L10-L117) - invoices, line items, tax rules, recurring rules, email deliveries.
+2. [money.ts](../server/src/invoices/money.ts#L16-L38) - integer cents and basis-point tax math.
+3. [status.ts](../server/src/invoices/status.ts#L6-L23) - invoice lifecycle state machine.
+4. [invoices/service.ts](../server/src/invoices/service.ts) - creation, transitions, public lookup, overdue sweep, recurring clone.
+5. [invoices/routes.ts](../server/src/invoices/routes.ts#L10-L61) - zod schemas and the six invoice endpoints.
+6. [index.ts](../server/src/index.ts#L13-L16) - the demo "auth" middleware (read this early).
+7. [pdf/render.ts](../server/src/pdf/render.ts#L15-L41) - pdfkit rendering.
+8. [email/service.ts](../server/src/email/service.ts#L7-L39) - payment-link email with a delivery record.
+9. [jobs/recurring.ts](../server/src/jobs/recurring.ts) - BullMQ recurring and overdue sweeps.
+10. [App.tsx](../client/src/App.tsx) - invoice editor mock (local state only, no API calls).
 
-Fast win: add a discount line type on paper, then explain why it must be represented in integer cents in [money.ts](../server/src/invoices/money.ts), not as a floating percent in the UI.
+Shared helpers referenced below are in the parent repo: [rbac.ts](https://github.com/elirc/newcodex3/blob/main/packages/shared/src/rbac.ts), [http.ts](https://github.com/elirc/newcodex3/blob/main/packages/shared/src/http.ts), [errors.ts](https://github.com/elirc/newcodex3/blob/main/packages/shared/src/errors.ts).
 
 ## System Map
 
 ```text
-React invoice editor
-  -> invoice routes
-    -> invoice service
-      -> money utility + status machine
-        -> Prisma invoice tables
-          -> PDF renderer / email sender / BullMQ jobs
+client/App.tsx                 (mock: local useState, no fetch)
+
+server/src/index.ts            helmet, cors, json, header-based demo user, routes, errorHandler
+  -> clients/routes.ts         list/create clients (Prisma called directly from the route)
+  -> invoices/routes.ts        zod + requireAuth
+    -> invoices/service.ts     owner filters, $transaction, Prisma
+      -> invoices/money.ts     pure integer math
+      -> invoices/status.ts    pure transition table
+    -> pdf/render.ts, email/service.ts
+
+server/src/jobs/recurring.ts   BullMQ queue + worker (defined, never started by index.ts)
 ```
 
 | Layer | Owns | Anchors | Must not own |
 | --- | --- | --- | --- |
-| UI | Editing quantities and displaying totals | [App.tsx](../client/src/App.tsx) | Authoritative totals |
-| Routes | HTTP validation and auth | [invoices/routes.ts](../server/src/invoices/routes.ts), [clients/routes.ts](../server/src/clients/routes.ts) | Money invariants |
-| Money utility | Integer math and tax basis points | [money.ts](../server/src/invoices/money.ts) | Database writes |
-| Status machine | Legal lifecycle transitions | [status.ts](../server/src/invoices/status.ts) | PDF/email side effects |
-| Service | Business rules and persistence | [service.ts](../server/src/invoices/service.ts) | JSX or provider internals |
+| UI | Editing quantities, showing totals | [App.tsx](../client/src/App.tsx#L15-L20) | Authoritative totals |
+| Routes | HTTP shape, zod validation | [invoices/routes.ts](../server/src/invoices/routes.ts#L10-L26), [clients/routes.ts](../server/src/clients/routes.ts#L9-L14) | Money invariants |
+| Money utility | Integer math, basis points, formatting | [money.ts](../server/src/invoices/money.ts#L16-L38) | Database writes |
+| Status machine | Legal transitions and roles | [status.ts](../server/src/invoices/status.ts#L6-L23) | PDF/email side effects |
+| Service | Ownership, totals, persistence | [service.ts](../server/src/invoices/service.ts#L9-L141) | JSX or provider internals |
 | Integrations | PDF, email, jobs | [render.ts](../server/src/pdf/render.ts), [email/service.ts](../server/src/email/service.ts), [recurring.ts](../server/src/jobs/recurring.ts) | Core invoice math |
 
 ## Domain Glossary
 
 | Term | Meaning | Where |
 | --- | --- | --- |
-| Client | Customer receiving invoices | [schema.prisma](../server/prisma/schema.prisma) |
-| Line item | Billable description, quantity, unit amount | [schema.prisma](../server/prisma/schema.prisma), [money.ts](../server/src/invoices/money.ts) |
-| Basis points | Integer tax rate where 875 = 8.75% | [money.ts](../server/src/invoices/money.ts) |
-| Payment token | Public lookup token for sent invoices | [service.ts](../server/src/invoices/service.ts) |
-| Recurring rule | Schedule that clones an invoice | [schema.prisma](../server/prisma/schema.prisma), [recurring.ts](../server/src/jobs/recurring.ts) |
+| Client | Customer receiving invoices; owns a `taxRegion` | [schema.prisma](../server/prisma/schema.prisma#L34-L47) |
+| Tax rule | One rate per region, in basis points | [schema.prisma](../server/prisma/schema.prisma#L49-L56) |
+| Basis points | Integer rate where 875 = 8.75% | [money.ts](../server/src/invoices/money.ts#L27) |
+| Line item | Description, integer quantity, integer unit cents, `taxable` flag | [schema.prisma](../server/prisma/schema.prisma#L83-L92) |
+| Payment token | 32 random bytes (base64url) created on `send`, used for public lookup | [service.ts](../server/src/invoices/service.ts#L49), [service.ts](../server/src/invoices/service.ts#L73-L80) |
+| Recurring rule | One per template invoice; cadence + `nextRunAt` | [schema.prisma](../server/prisma/schema.prisma#L94-L103) |
+| Email delivery | `PENDING` row written before the provider call, then `SENT` or `FAILED` | [schema.prisma](../server/prisma/schema.prisma#L105-L117) |
 
 ## Key Flows
 
@@ -63,86 +80,89 @@ React invoice editor
 
 | Step | Owner | File | What happens | Risk |
 | --- | --- | --- | --- | --- |
-| Validate shape | Route | [invoices/routes.ts](../server/src/invoices/routes.ts) | Parses client, due date, line items | Route schema and service contract can drift |
-| Client ownership | Service | [service.ts](../server/src/invoices/service.ts) | Finds client by id and owner id | IDOR if owner filter is removed |
-| Money math | Utility | [money.ts](../server/src/invoices/money.ts) | Calculates subtotal/tax/total in cents | Float rounding bugs if bypassed |
-| Persist | Prisma | [schema.prisma](../server/prisma/schema.prisma) | Creates invoice and line items | Invoice number collisions possible |
+| Validate | Route | [invoices/routes.ts](../server/src/invoices/routes.ts#L28-L36) | zod: integer positive quantity, integer non-negative cents, at least 1 line, ISO datetime due date | A zod failure is not an `AppError`, so the shared `errorHandler` answers 500, not 400 |
+| Ownership | Service | [service.ts](../server/src/invoices/service.ts#L16-L17) | Client must match `id` and `ownerId` | IDOR if the owner filter is removed |
+| Tax lookup | Service | [service.ts](../server/src/invoices/service.ts#L19-L20) | Rate from the client's region; **0 if no rule exists** | Silent zero tax for an unknown region |
+| Money math | Utility | [money.ts](../server/src/invoices/money.ts#L22-L34) | Subtotal of all lines, tax on taxable lines only, rounded once | |
+| Number | Service | [service.ts](../server/src/invoices/service.ts#L21) | `INV-<year>-<random 10000..99998>` | Collision hits `number @unique` and becomes a Prisma error, which the shared handler answers as 500 |
+| Persist | Prisma | [service.ts](../server/src/invoices/service.ts#L23-L40) | One nested create for invoice, lines, optional recurring rule | |
 
-**Drill:** Add a non-taxable line item and predict subtotal, taxable amount, tax, total.
-
-### Flow: Send Invoice With Public Payment Link
-
-| Step | Owner | File | What happens | Risk |
-| --- | --- | --- | --- | --- |
-| Transition | Service | [service.ts](../server/src/invoices/service.ts) | `DRAFT` becomes `SENT` and creates token | Token must not be guessable |
-| Status policy | Domain | [status.ts](../server/src/invoices/status.ts) | Enforces allowed from-state and role | Direct status writes bypass policy |
-| Email | Integration | [email/service.ts](../server/src/email/service.ts) | Sends link based on `paymentToken` | Provider failure and retry behavior |
-| Public lookup | Service | [service.ts](../server/src/invoices/service.ts) | Hides draft/void invoices | Public data leak if filter removed |
-
-### Flow: Render PDF
+### Flow: Status Transition (send, markPaid, markOverdue, void, reopenDraft)
 
 | Step | Owner | File | What happens | Risk |
 | --- | --- | --- | --- | --- |
-| Authorization | Route/service | [invoices/routes.ts](../server/src/invoices/routes.ts), [service.ts](../server/src/invoices/service.ts) | Owner must load invoice first | Public PDF needs separate policy |
-| Render | PDF | [render.ts](../server/src/pdf/render.ts) | Builds PDF buffer server-side | Long invoices need pagination/layout tests |
-| Money display | Utility | [money.ts](../server/src/invoices/money.ts) | Formats cents for display | Formatting must not become source of truth |
+| Route | Route | [invoices/routes.ts](../server/src/invoices/routes.ts#L57-L61) | Action comes from the URL and is checked with `z.enum` | Unknown action = zod error = 500 |
+| Load | Service | [service.ts](../server/src/invoices/service.ts#L44-L46) | Owner-filtered read inside `$transaction` | No version check between read and write |
+| Policy | Domain | [status.ts](../server/src/invoices/status.ts#L14-L23) | Rejects wrong from-state, then wrong role | Both throw `ConflictError` = HTTP 409, even for a role problem |
+| Write | Service | [service.ts](../server/src/invoices/service.ts#L49-L60) | `send` mints a new token and `sentAt`; `markPaid` sets `paidAt` | `send` does not send email; that is a separate endpoint |
 
-### Flow: Recurring Invoice Job
+### Flow: Public Payment Lookup
 
 | Step | Owner | File | What happens | Risk |
 | --- | --- | --- | --- | --- |
-| Schedule | BullMQ | [recurring.ts](../server/src/jobs/recurring.ts) | Adds recurring and overdue sweeps | Duplicate job ids must stay stable |
-| Sweep | Worker | [recurring.ts](../server/src/jobs/recurring.ts) | Finds active rules due now | Long batches need paging |
-| Clone | Service | [service.ts](../server/src/invoices/service.ts) | Copies line items and advances next run | Must avoid duplicate generation |
+| Route | Route | [invoices/routes.ts](../server/src/invoices/routes.ts#L38-L40) | No auth | Token is the only secret |
+| Lookup | Service | [service.ts](../server/src/invoices/service.ts#L73-L80) | 404 for missing, `DRAFT`, or `VOID` | Returns the whole invoice row plus full `client` (including `ownerId`, billing address). Decide what a payer actually needs |
+
+### Flow: Email And PDF
+
+| Step | Owner | File | What happens | Risk |
+| --- | --- | --- | --- | --- |
+| Email | Integration | [email/service.ts](../server/src/email/service.ts#L7-L39) | Requires a `paymentToken`, writes `PENDING`, calls Resend, marks `SENT` or `FAILED` | No retry. `result.error` is never inspected, so a non-throwing provider error is still recorded as `SENT` |
+| PDF | Integration | [render.ts](../server/src/pdf/render.ts#L15-L41) | Builds a Buffer from stored totals via `formatCents` | Renders the current row, not a snapshot taken at send time |
+
+### Flow: Recurring And Overdue Jobs
+
+| Step | Owner | File | What happens | Risk |
+| --- | --- | --- | --- | --- |
+| Schedule | BullMQ | [recurring.ts](../server/src/jobs/recurring.ts#L10-L13) | Hourly recurring sweep, daily overdue sweep, stable `jobId`s | Nothing calls `scheduleRecurringSweep` or `startInvoiceWorker`; [index.ts](../server/src/index.ts) never imports this file |
+| Overdue | Service | [service.ts](../server/src/invoices/service.ts#L82-L87) | `updateMany` `SENT` and past due to `OVERDUE` | Writes status directly, bypassing `status.ts` and its role checks |
+| Clone | Service | [service.ts](../server/src/invoices/service.ts#L89-L132) | Copies lines **and the template's stored totals**, due date = `nextRunAt` + 14 days, advances `nextRunAt` | Tax rate changes are not picked up. The clone does not re-check `nextRunAt <= now`, so two overlapping sweeps can double-bill |
+| Advance | Service | [service.ts](../server/src/invoices/service.ts#L134-L141) | `setMonth` / `setDate` / `setFullYear` | JS month overflow: Jan 31 + 1 month = Mar 3 |
 
 ## Stack Mastery
 
-**Money handling:** [money.ts](../server/src/invoices/money.ts) is the interview centerpiece. Junior answer: "Use cents." Mid-level answer: "Use integer cents plus basis points, validate inputs, round once." Senior answer: "Define currency precision, tax jurisdiction, auditability, refunds, and migration risk."
+**Money handling:** [money.ts](../server/src/invoices/money.ts) is the interview centerpiece. Junior: "use cents." Mid-level: "integer cents plus basis points, validate inputs, round once per invoice." Senior: currency precision, jurisdiction rules, refunds, auditability. Note that validation exists twice (zod in the route and `Number.isInteger` guards in `lineAmountCents`); the second copy protects the job path, which never goes through zod.
 
-**State machines:** [status.ts](../server/src/invoices/status.ts) makes status transitions explicit. Explain why `PAID -> DRAFT` should not be a casual update.
+**State machines:** [status.ts](../server/src/invoices/status.ts#L6-L12) has 5 actions. `member` can send, mark paid, mark overdue; only `admin` can void or reopen. `PAID` is terminal: no action lists it in `from`.
 
-**Server-rendered PDFs:** [render.ts](../server/src/pdf/render.ts) centralizes document generation. Senior answer includes snapshot/render testing and accessibility/storage tradeoffs.
+**Demo identity:** [index.ts](../server/src/index.ts#L13-L16) assigns a user to every request from `x-user-id` (default `owner-1`) and grants `admin` if `x-admin` is present with any value. So `requireAuth` never rejects, and anyone can act as any owner by setting a header. This is a scaffold seam, not auth.
 
-**Cron/BullMQ jobs:** [recurring.ts](../server/src/jobs/recurring.ts) demonstrates background work. Pitfall: recurring jobs must be idempotent.
+**Server-rendered PDFs:** [render.ts](../server/src/pdf/render.ts) collects pdfkit `data` chunks into a Promise. Senior answer covers snapshotting, storage, and render tests.
 
-## Pattern Cards
+## Exercises
 
-### Pattern: Integer Money
+Each exercise has a **Check** you can run against the code as it is.
 
-**Problem:** Floating-point math loses cents.
-**Real example:** [money.ts](../server/src/invoices/money.ts).
-**Second example:** schema stores `subtotalCents`, `taxCents`, `totalCents`.
-**Failure modes:** accepting float dollars from clients, rounding per-line unexpectedly.
-**Drill:** Explain why `0.1 + 0.2` belongs in an interview answer about billing.
+1. **Reproduce the seed totals.** Goal: show the seeded invoice's stored totals come from `calculateInvoiceTotals` at 875 bps.
+   **Check:** `node -e 'const a=l=>l.quantity*l.unitAmountCents;const t=(ls,b)=>{const s=ls.reduce((x,l)=>x+a(l),0);const tx=Math.round(ls.filter(l=>l.taxable).reduce((x,l)=>x+a(l),0)*b/10000);return {subtotalCents:s,taxCents:tx,totalCents:s+tx}};console.log(t([{quantity:1,unitAmountCents:150000,taxable:true},{quantity:2,unitAmountCents:50000,taxable:true}],875))'` prints `{ subtotalCents: 250000, taxCents: 21875, totalCents: 271875 }`, matching [seed.ts](../server/prisma/seed.ts#L39-L41). The function body is copied from [money.ts](../server/src/invoices/money.ts#L22-L34).
 
-### Pattern: Status Transition Table
+2. **Non-taxable lines.** Goal: predict totals for a taxable 999-cent line plus a non-taxable 500-cent line at 875 bps.
+   **Check:** same function with `[{quantity:1,unitAmountCents:999,taxable:true},{quantity:1,unitAmountCents:500,taxable:false}]` prints `{ subtotalCents: 1499, taxCents: 87, totalCents: 1586 }` (999 x 0.0875 = 87.41).
 
-**Problem:** Prevent illegal invoice lifecycle changes.
-**Real example:** [status.ts](../server/src/invoices/status.ts).
-**Second example:** [service.ts](../server/src/invoices/service.ts) calls it before update.
-**Failure modes:** updating status directly from routes or jobs.
+3. **Map the state machine.** Goal: draw every transition with its roles and find the terminal state.
+   **Check:** `grep -c "from: \[" server/src/invoices/status.ts` prints `5`. Your diagram has 5 arrows, and no arrow leaves `PAID`.
 
-### Pattern: Public Token Boundary
+4. **Find the status write that skips the machine.** Goal: locate code that changes `status` without `nextInvoiceStatus`.
+   **Check:** `grep -n 'status: "OVERDUE"' server/src/invoices/service.ts` prints line 85, inside `markOverdueInvoices`. Explain why the review kata "block direct status writes" applies to this repo's own job.
 
-**Problem:** Let customers view/pay without accounts.
-**Real example:** payment token creation and lookup in [service.ts](../server/src/invoices/service.ts).
-**Failure modes:** predictable token, exposing drafts, no expiration policy.
+5. **Month overflow.** Goal: predict `advance(2026-01-31, MONTHLY)`.
+   **Check:** `node -e 'const d=new Date(Date.UTC(2026,0,31));d.setMonth(d.getMonth()+1);console.log(d.toISOString())'` prints `2026-03-03T00:00:00.000Z`. (The service uses local time; the effect is the same.) Propose a clamp-to-month-end rule.
 
-### Pattern: Job Delegates To Service
+6. **Prove the jobs are dead code.** Goal: confirm whether anything starts the worker.
+   **Check:** `grep -rn "startInvoiceWorker\|scheduleRecurringSweep" server/src` prints only the two definitions in `jobs/recurring.ts`.
 
-**Problem:** Keep background workers from duplicating business logic.
-**Real example:** [recurring.ts](../server/src/jobs/recurring.ts) calls [service.ts](../server/src/invoices/service.ts).
-**Failure modes:** job code updates totals/status differently than API code.
+7. **UI vs server parity.** Goal: list where the mock UI disagrees with the server.
+   **Check:** in [App.tsx](../client/src/App.tsx): tax is a float multiply `subtotalCents * 0.0875` on every line (L19), the `Status` type has 4 values with no `VOID` (L3), and "Mark paid" is enabled while `DRAFT` (L56) although `markPaid` only allows `SENT`/`OVERDUE`. `grep -c "<button" client/src/App.tsx` prints `2`.
+
+8. **Why integers.** Goal: explain the classic float failure.
+   **Check:** `node -e 'console.log(0.1+0.2)'` prints `0.30000000000000004`.
 
 ## Code Reading Gym
 
-Annotation drills:
-
-1. Annotate [money.ts](../server/src/invoices/money.ts): inputs, output, invariants, rounding.
-2. Annotate [status.ts](../server/src/invoices/status.ts): legal transitions and role checks.
-3. Annotate [service.ts](../server/src/invoices/service.ts): owner checks and transaction boundaries.
-4. Annotate [email/service.ts](../server/src/email/service.ts): provider failure handling.
-5. Annotate [recurring.ts](../server/src/jobs/recurring.ts): repeat schedule and idempotency assumptions.
+1. Annotate [money.ts](../server/src/invoices/money.ts#L16-L34): inputs, output, invariants, where rounding happens (once, on the taxable sum).
+2. Annotate [service.ts](../server/src/invoices/service.ts#L43-L62): owner filter, transaction boundary, token minting.
+3. Annotate [email/service.ts](../server/src/email/service.ts#L12-L38): what the delivery row tells an operator after a crash between the `create` and the provider call.
+4. Annotate [service.ts](../server/src/invoices/service.ts#L89-L132): what makes a clone idempotent, and what is missing.
 
 Fake-code contrast:
 
@@ -151,93 +171,78 @@ Fake-code contrast:
 const total = req.body.lines.reduce((sum, line) => sum + line.quantity * line.price, 0);
 ```
 
-Better shape: accept integer cents and calculate totals in [money.ts](../server/src/invoices/money.ts), then persist trusted totals through [service.ts](../server/src/invoices/service.ts).
-
-Review kata: a PR adds `invoice.status = "PAID"` directly in an endpoint. Blocking finding: it bypasses [status.ts](../server/src/invoices/status.ts).
+Better shape: accept integer cents, compute totals in [money.ts](../server/src/invoices/money.ts), persist trusted totals through [createInvoice](../server/src/invoices/service.ts#L9-L41).
 
 ## Quality Engineering
 
-Testing recipes:
+No tests exist (the `test` script points at vitest, but there are no test files). Proposed starting points, easiest first:
 
-- Unit test taxable and non-taxable totals in [money.ts](../server/src/invoices/money.ts).
-- Unit test rejected illegal transitions in [status.ts](../server/src/invoices/status.ts).
-- Service test owner cannot create invoice for another user's client in [service.ts](../server/src/invoices/service.ts).
-- PDF smoke test verifies a non-empty buffer from [render.ts](../server/src/pdf/render.ts).
-- Job test verifies `cloneRecurringInvoice` advances `nextRunAt`.
+- Unit: `calculateInvoiceTotals` taxable/non-taxable, and the `ValidationError` cases in `lineAmountCents`.
+- Unit: every `nextInvoiceStatus` transition, wrong state, wrong role.
+- Service: `createInvoice` with another owner's `clientId` returns 404.
+- Service: `cloneRecurringInvoice` advances `nextRunAt` by the cadence.
+- Smoke: `renderInvoicePdf` returns a non-empty Buffer.
 
 Debug scenarios:
 
-1. Invoice total is off by one cent: inspect rounding in [money.ts](../server/src/invoices/money.ts).
-2. Customer sees "not found" payment link: inspect status/token in [service.ts](../server/src/invoices/service.ts).
-3. Recurring invoices duplicate: inspect job id and rule advancement in [recurring.ts](../server/src/jobs/recurring.ts).
-4. Email sends but status remains pending: inspect provider result handling in [email/service.ts](../server/src/email/service.ts).
-5. PDF misses a line item: inspect render loop in [render.ts](../server/src/pdf/render.ts).
+1. Total off by one cent: compare server rounding (once, on the taxable sum) with the UI (float multiply).
+2. Payment link 404: check status is not `DRAFT`/`VOID` and that `send` ran (it regenerates the token each time).
+3. Recurring invoices duplicate: overlapping sweeps plus no `nextRunAt` re-check inside the clone transaction.
+4. Delivery marked `SENT` but nothing arrived: `result.error` is ignored in [email/service.ts](../server/src/email/service.ts#L29-L32).
+5. Invoices never go overdue: the worker is never started.
 
 Security checklist:
 
-- Owner filters must protect client and invoice access.
-- Public payment tokens must be high entropy.
-- Never trust client totals.
-- Email HTML should avoid unsanitized client-provided content.
-- Admin-only void/reopen transitions should remain role-gated.
-- Public invoice endpoint must not expose draft or void invoices.
+- Header-based demo identity in [index.ts](../server/src/index.ts#L13-L16) must be replaced before any deployment.
+- Owner filters protect create, read, transition, PDF, and email ([service.ts](../server/src/invoices/service.ts#L16), [L45](../server/src/invoices/service.ts#L45), [L65-L66](../server/src/invoices/service.ts#L65-L66)).
+- Payment tokens are 32 random bytes; no expiry or revocation exists.
+- The public endpoint over-shares the client record.
+- `RESEND_API_KEY` falls back to a placeholder string ([email/service.ts](../server/src/email/service.ts#L5)).
 
 ## Contribution Practice
 
 Good first tickets:
 
-1. Add invoice status badge colors in the UI. Anchor: [App.tsx](../client/src/App.tsx).
-2. Add money unit tests. Anchor: [money.ts](../server/src/invoices/money.ts).
-3. Add `VOID` UI action for admins. Anchor: [status.ts](../server/src/invoices/status.ts).
-4. Add PDF footer with payment URL. Anchor: [render.ts](../server/src/pdf/render.ts).
-5. Add overdue count to dashboard. Anchor: [service.ts](../server/src/invoices/service.ts).
+1. Add money unit tests for [money.ts](../server/src/invoices/money.ts).
+2. Map `ZodError` to 400 in the parent [http.ts](https://github.com/elirc/newcodex3/blob/main/packages/shared/src/http.ts#L12-L23) (shared by every app).
+3. Fix the UI: disable "Mark paid" in `DRAFT`, add `VOID`, compute tax in basis points.
+4. Select only payer-facing fields in [getPublicInvoice](../server/src/invoices/service.ts#L73-L80).
 
 Mid-level tickets:
 
-1. Add invoice payment provider webhook and idempotency table.
-2. Add invoice number sequence per owner.
-3. Add recurring invoice duplicate-prevention lock.
-4. Add PDF visual regression tests.
+1. Route the overdue sweep through the status machine (or document why it is exempt) and add an audit row.
+2. Make `cloneRecurringInvoice` idempotent: re-check `nextRunAt` inside the transaction, or add a unique `(ruleId, periodStart)` key.
+3. Recalculate clone totals from the current tax rule.
+4. Replace random invoice numbers with a per-owner sequence.
+5. Wire the worker into a separate process entry point.
 
 Senior projects:
 
-1. Design multi-currency support with decimal precision rules.
-2. Design tax-rule versioning so historical invoices remain auditable.
-3. Design a reliable email outbox with retries and dead-letter status.
-4. Design payment reconciliation and partial payments.
+1. Multi-currency with per-currency precision.
+2. Tax-rule versioning so historical invoices stay auditable.
+3. Email outbox with retries and dead-letter status.
+4. Payment provider webhooks, reconciliation, partial payments.
 
 ## Interview Prep From This App
 
-Language/runtime:
-
-- Why does [money.ts](../server/src/invoices/money.ts) use integers and basis points?
-- What can go wrong with `Intl.NumberFormat` if formatting becomes business logic?
-
-Framework:
-
+- Why does [money.ts](../server/src/invoices/money.ts) use integers and basis points, and why round once instead of per line?
+- What goes wrong if `formatCents` output is ever parsed back into a number?
 - What belongs in React state in [App.tsx](../client/src/App.tsx), and what must come from the server?
-
-System design:
-
-- Design invoicing with recurring invoices. Junior: clients and invoices. Mid-level: money cents, status transitions, PDFs, emails. Senior: tax versioning, idempotent jobs, provider failures, audit trails, reconciliation.
-
-Code review:
-
-- What would you block if a PR uses floats for invoice totals?
-
-Behavioral:
-
-- "Tell me about reducing production risk." Use status machines and money utility boundaries as the example.
+- Design invoicing with recurring invoices. Junior: clients and invoices. Mid-level: cents, transitions, PDFs, emails. Senior: tax versioning, idempotent jobs, provider failures, audit, reconciliation.
+- Review question: a PR sets `invoice.status = "PAID"` in an endpoint. What do you block, and where does this repo already do something similar?
 
 ## Risk Register
 
 | Risk | Evidence | Impact | Confidence | Suggested fix |
 | --- | --- | --- | --- | --- |
-| Invoice number collision | random number in [service.ts](../server/src/invoices/service.ts) | Failed create under collision | Medium | Per-owner sequence table |
-| Email delivery not retried | [email/service.ts](../server/src/email/service.ts) | Missed invoices | High | Outbox worker with retry/backoff |
-| Recurring clone duplicates possible | [recurring.ts](../server/src/jobs/recurring.ts), [service.ts](../server/src/invoices/service.ts) | Double billing | Medium | Idempotency key per rule/run date |
-| PDF layout unverified | [render.ts](../server/src/pdf/render.ts) | Broken customer docs | Medium | Render snapshots/visual QA |
+| Anyone can impersonate any owner | [index.ts](../server/src/index.ts#L13-L16) | Full data access | Confirmed by reading (scaffold) | Real auth |
+| Recurring double-billing | [service.ts](../server/src/invoices/service.ts#L89-L132) | Duplicate invoices | Medium | Idempotency key per rule/period |
+| Stale tax on clones | Clone copies stored totals | Wrong amounts | Confirmed by reading | Recalculate on clone |
+| Overdue bypasses state machine | [service.ts](../server/src/invoices/service.ts#L82-L87) | No audit or role policy | Confirmed by reading | Shared transition path |
+| Provider error recorded as sent | [email/service.ts](../server/src/email/service.ts#L29-L32) | Missed invoices | Medium | Check `result.error`, outbox with retries |
+| Invoice number collision | Random 5-digit number per year | 500 on create | Medium | Per-owner sequence |
+| Validation and role errors map to 500/409 | zod errors, `ConflictError` | Confusing API contract | Confirmed by reading | Map to 400/403 |
 
 ## Verification Notes
 
-Created and inspected on 2026-07-04. Commands were limited to filesystem writes and reads; no dependency install, PDF rendering, worker execution, or tests were run.
+Re-verified against the code on 2026-10-06 by reading every file in this repo plus `packages/shared` in the parent newcodex3 repo. The exercise checks (grep counts and `node -e` runs) were executed. Nothing was installed, built, or run as a server. Tests do not exist, so testing sections are proposed strategy only.
